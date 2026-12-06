@@ -1,0 +1,15 @@
+/.build/
+/.gradle/
+/.idea/
+/dist/
+/local.properties
+/app/build/
+/build/
+*.jks
+*.keystore
+/.media/
+/app/src/main/jniLibs/*/libffmpeg.so
+/app/src/main/assets/hls.min.js.tmp
+/app/src/main/assets/hls-LICENSE.txt.tmp
+/app/src/main/assets/licenses/ffmpeg.txt
+/app/src/main/jniLibs/*/libffmpeg.so.tmp
