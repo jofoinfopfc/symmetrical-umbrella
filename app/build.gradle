@@ -1,0 +1,88 @@
+plugins { id 'com.android.application' }
+def mediaAbis = ['armeabi-v7a', 'arm64-v8a']
+def mediaNdk = '26.3.11579264'
+android {
+    namespace 'com.odrtsp.admin'
+    compileSdk 34
+    ndkVersion mediaNdk
+    defaultConfig {
+        applicationId 'com.odrtsp.admin'
+        minSdk 21
+        targetSdk 28
+        versionCode 3
+        versionName '0.1.2'
+        multiDexEnabled true
+        buildConfigField 'String', 'FFMPEG_VERSION', '"' + project.property('ffmpegVersion') + '"'
+        buildConfigField 'String', 'CLIENT_ID', '"' + (project.findProperty('entraClientId') ?: '').replaceAll('[^a-zA-Z0-9-]','') + '"'
+        ndk { abiFilters.addAll(mediaAbis) }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    packaging { jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libffmpeg.so'] } }
+}
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:3.12.13'
+    implementation 'org.nanohttpd:nanohttpd:2.3.1'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
+}
+def sdkDir = androidComponents.sdkComponents.sdkDirectory
+def nativeFiles = mediaAbis.collect { file("src/main/jniLibs/${it}/libffmpeg.so") }
+def nativeLicense = file('src/main/assets/licenses/ffmpeg.txt')
+def nativeStamp = rootProject.file('.media/ffmpeg.version')
+def player = file('src/main/assets/hls.min.js')
+def playerLicense = file('src/main/assets/hls-LICENSE.txt')
+def haveWeb = { player.isFile() && player.length() > 10000 && playerLicense.isFile() && playerLicense.length() > 100 }
+// Detect placeholders, host executables, wrong ABIs and shared libraries before APK packaging.
+def nativeHeaderOk = { File candidate, int bits, int machine ->
+    if (!candidate.isFile() || candidate.length() < 1024) return false
+    byte[] header = new byte[64]
+    candidate.withInputStream { new DataInputStream(it).readFully(header) }
+    def elf = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    return elf.getInt(0) == 0x464c457f && header[4] == bits && header[5] == 1 &&
+        elf.getShort(16) == 3 && elf.getShort(18) == machine &&
+        (bits == 1 ? elf.getInt(24) != 0 : elf.getLong(24) != 0)
+}
+def validFile = { it.isFile() && it.length() > 0 }
+def ffmpegVersion = project.property('ffmpegVersion').toString()
+def haveNative = {
+    [nativeLicense, nativeStamp].every(validFile) && nativeStamp.text.trim() == ffmpegVersion &&
+        nativeHeaderOk(nativeFiles[0], 1, 40) && nativeHeaderOk(nativeFiles[1], 2, 183)
+}
+def bashRequired = {
+    if (System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).startsWith('windows')) {
+        throw new GradleException('Media inputs are missing. On Windows use the prepared project ZIP from GitHub Actions, or build on Linux/WSL2. See BUILD-FIRST.md.')
+    }
+}
+def prepareNativeMedia = tasks.register('prepareNativeMedia', Exec) {
+    onlyIf { !haveNative() }
+    workingDir rootProject.projectDir
+    commandLine 'bash', 'scripts/build-ffmpeg.sh'
+    doFirst {
+        bashRequired()
+        def ndkHome = System.getenv('ANDROID_NDK_HOME') ?: new File(sdkDir.get().asFile, "ndk/${mediaNdk}").path
+        environment 'ANDROID_NDK_HOME', ndkHome
+    }
+}
+def prepareWebMedia = tasks.register('prepareWebMedia', Exec) {
+    onlyIf { !haveWeb() }
+    workingDir rootProject.projectDir
+    commandLine 'bash', 'scripts/prepare-web.sh'
+    doFirst { bashRequired() }
+}
+def checkMediaInputs = tasks.register('checkMediaInputs') {
+    dependsOn prepareNativeMedia, prepareWebMedia
+    doLast {
+        if (!haveNative() || !haveWeb()) {
+            throw new GradleException('Incomplete FFmpeg or HLS inputs; see BUILD-FIRST.md and the media preparation task output.')
+        }
+    }
+}
+// Packaging consumers must observe the prepared files, including when invoked directly.
+tasks.matching { it.name == 'preBuild' || it.name ==~ /merge.*(JniLibFolders|Assets)/ }.configureEach {
+    dependsOn checkMediaInputs
+}

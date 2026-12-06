@@ -1,0 +1,67 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>OneDrive RTSP Admin</title><style>*{box-sizing:border-box}body{max-width:100rem;margin:auto;background:#101822;color:#f2f5f8;font:16px system-ui;padding:1rem}header,section,article{background:#1e2b3a;margin:.8rem 0;padding:1rem;border-radius:.5rem}button,input,select,textarea{font:inherit;padding:.4rem;margin:.2rem}button{cursor:pointer}a{color:#8ddcff}pre{white-space:pre-wrap;overflow-wrap:anywhere}textarea{width:100%;min-height:18em;font:14px monospace}#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(var(--tile-min,240px),1fr));gap:.5rem}article img,article video{max-width:100%;width:100%}article{position:relative}article.stale:after{content:"STALE";position:absolute;top:3.5rem;left:1rem;background:#710d0d;color:white;padding:.25rem .5rem}output,#alert,#media-warning{color:#ffb9a8}.big{position:fixed;inset:0;z-index:4;overflow:auto}label{display:inline-block}</style><header><h1>OneDrive RTSP Admin</h1><p id=app-version></p><p>Plain HTTP: passwords, session cookies and footage are readable on the network. Use a trusted LAN or VPN. Unuploaded RAM footage is lost on power failure; stalled uploads can extend that loss beyond one clip.</p><a href=/grid-lite>Snapshot grid without JavaScript</a> <button id=logout>Sign out</button></header><output id=msg role=status></output><section aria-labelledby=cameras-title><h2 id=cameras-title>Add or edit a camera</h2>
+<p>Choose a slot and enter the camera's RTSP sub-stream URL. Blank keeps that slot's saved URL. Uncheck Enabled to stop recording without deleting its URL.</p>
+<form id=camera-form autocomplete=off>
+<label>Slot <select id=camera-slot disabled></select></label>
+<label>RTSP sub-stream URL <input id=camera-url type=password maxlength=8192 autocomplete=off spellcheck=false placeholder="rtsp://camera-address/substream" disabled></label>
+<label><input id=camera-enabled type=checkbox disabled> Enabled</label>
+<button id=camera-save type=submit disabled>Save camera</button>
+<button id=camera-refresh type=button>Reload slots</button>
+</form><p id=camera-hint></p><output id=camera-result role=status></output>
+<p id=media-warning role=status hidden></p></section><section><h2>Live cameras</h2><label>Filter <input id=filter></label><label>Columns (0 = auto) <input id=cols type=number min=0 max=20 value=0></label><label>Tile width <input id=tile type=number min=100 max=800 value=240></label><button id=layout>Save layout</button><p id=empty-grid>No enabled cameras yet. Use Add or edit a camera above.</p><div id=tiles></div></section><section><h2>Recorder & capacity</h2><strong id=alert></strong><pre id=status></pre></section><section><h2>OneDrive Personal</h2><button id=link>Request device code</button><button id=test>Test uplink (320 KiB)</button><pre id=auth></pre></section><section><h2>Advanced configuration</h2><p>Enter a camera's actual sub-stream URL once. Blank URL preserves its current value on save. Recorder settings restart only the affected slots. Queued uploads survive a slot restart. Window: empty for continuous or e.g. 23:00-07:00. Rotation limits apply per camera.</p><button id=load>Load redacted config</button><button id=save>Save edited config</button> <a href=/api/export download=rtsp-config.json>Export JSON</a><textarea id=config spellcheck=false aria-label="Configuration JSON"></textarea></section><section><h2>RAM event log</h2><button id=logs>Read log</button><pre id=log></pre></section><script async src=/hls.js></script><script>
+const $=id=>document.getElementById(id),msg=s=>$('msg').textContent=s;async function req(path,data){const r=await fetch(path,data===undefined?{}:{method:'POST',headers:{'X-Admin-Request':'1'},body:data});if(r.status===401){location.href='/login';throw Error('Sign in')}if(!r.ok){const type=r.headers.get('content-type')||'';const detail=type.startsWith('text/plain')?(await r.text()).trim():'';throw Error(detail&&detail.length<=250?detail:'HTTP '+r.status)}return r.json()}function action(id,fn){$(id).onclick=async()=>{try{await fn();msg('Done')}catch(e){msg(e.message)}}}
+let advancedStale=false;
+let slots=[], slotBusy=false;
+function cameraControls(){
+ const unavailable=slotBusy||!slots.length;
+ for(const id of ['camera-slot','camera-url','camera-enabled','camera-save'])$(id).disabled=unavailable;
+ $('camera-refresh').disabled=slotBusy;
+}
+function showSlot(suggestEnable){
+ const slot=slots.find(c=>c.id===Number($('camera-slot').value));
+ if(!slot)return;
+ $('camera-url').value='';
+ $('camera-enabled').checked=slot.enabled||(suggestEnable&&!slot.hasUrl);
+ $('camera-hint').textContent=slot.hasUrl?'This slot has a saved URL (hidden).':'This slot has no saved URL.';
+}
+async function loadSlots(suggestEnable=true){
+ const select=$('camera-slot'), selected=select.value;
+ slots=await req('/api/cameras');
+ select.textContent='';
+ for(const slot of slots){
+  const option=document.createElement('option');option.value=slot.id;
+  option.textContent='Camera '+slot.id+' — '+(slot.enabled?'enabled':slot.hasUrl?'disabled':'empty');
+  select.append(option);
+ }
+ if(slots.some(slot=>String(slot.id)===selected))select.value=selected;
+ showSlot(suggestEnable);
+}
+async function cameraAction(fn){
+ if(slotBusy)return;
+ slotBusy=true;cameraControls();$('camera-result').textContent='';
+ try{await fn()}catch(e){$('camera-result').textContent=e.message}
+ finally{slotBusy=false;cameraControls()}
+}
+$('camera-slot').onchange=()=>{showSlot(true);$('camera-result').textContent=''};
+$('camera-refresh').onclick=()=>cameraAction(()=>loadSlots());
+$('camera-form').onsubmit=event=>{
+ event.preventDefault();
+ return cameraAction(async()=>{
+  const id=Number($('camera-slot').value), enabled=$('camera-enabled').checked;
+  await req('/api/cameras/'+id,JSON.stringify({rtspUrl:$('camera-url').value.trim(),enabled}));
+  $('camera-url').value='';
+  if($('config').value)advancedStale=true;
+  try{await loadSlots(false)}catch(e){slots=[];$('camera-result').textContent='Camera '+id+' saved. Reload slots to see its updated settings.';return}
+  $('camera-result').textContent='Camera '+id+' saved. '+(enabled?'Check Recorder & capacity for its state.':'This slot is disabled.')+(advancedStale?' Reload advanced configuration before saving JSON.':'');
+ });
+};
+cameraAction(()=>loadSlots());
+action('load',async()=>{$('config').value=JSON.stringify(await req('/api/config'),null,2);advancedStale=false});
+action('save',async()=>{
+ if(slotBusy)throw Error('Wait for the camera form to finish.');
+ if(advancedStale)throw Error('Reload advanced configuration after changing camera slots before saving JSON.');
+ slotBusy=true;cameraControls();
+ try{await req('/api/config',$('config').value);try{await loadSlots(false)}catch(e){slots=[];$('camera-result').textContent='Configuration saved. Reload slots to see the updated camera settings.'}}
+ finally{slotBusy=false;cameraControls()}
+});action('logs',async()=>$('log').textContent=(await req('/api/logs')).join('\n'));action('test',()=>req('/api/test-upload',''));action('link',()=>req('/api/device-code',''));action('logout',async()=>{await req('/api/signout','');location.href='/login'});function style(){let n=+$('cols').value;$('tiles').style.gridTemplateColumns=n?'repeat('+Math.min(20,n)+',minmax(0,1fr))':'repeat(auto-fit,minmax(var(--tile-min),1fr))';$('tiles').style.setProperty('--tile-min',Math.max(100,+$('tile').value)+'px')}action('layout',async()=>{style();await req('/api/grid-layout',JSON.stringify({columns:+$('cols').value,tile:+$('tile').value}))});let items=new Map();function tiles(cams){$('empty-grid').hidden=cams.some(c=>c.enabled);for(let [id,t] of items)if(!cams.some(c=>c.enabled&&c.id===id)){if(t.url)URL.revokeObjectURL(t.url);if(t.h)t.h.destroy();t.el.remove();items.delete(id)}for(let c of cams.filter(c=>c.enabled)){let t=items.get(c.id);if(!t){let el=document.createElement('article'),title=document.createElement('h3'),img=document.createElement('img'),button=document.createElement('button'),video=document.createElement('video');button.textContent='Play HLS';video.controls=true;video.hidden=true;el.append(title,img,video,button);$('tiles').append(el);t={el,img,title,video,button};items.set(c.id,t);el.ondblclick=()=>el.classList.toggle('big');button.onclick=()=>{let url='/live/'+c.id+'.m3u8';if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=url;else if(window.Hls&&Hls.isSupported()){t.h=new Hls();t.h.loadSource(url);t.h.attachMedia(video)}else{return msg('HLS unavailable in this browser; use snapshots.')}img.hidden=true;video.hidden=false;button.hidden=true;video.play().catch(()=>{})}}t.state=c.state;if(c.state!=="RECORDING")t.el.classList.add("stale");t.title.textContent='Cam '+c.id+' · '+c.state+' · '+c.p95Kbps+' kbps · '+(c.resolution||'');t.el.hidden=!('cam '+c.id).includes($('filter').value.toLowerCase());t.button.disabled=c.view==='VIEW_UNSUPPORTED_CODEC'}}
+async function update(){if(!document.hidden)try{let s=await req('/api/status');$('status').textContent=JSON.stringify(s,null,2);$('app-version').textContent=s.appVersion?'Installed app version: '+s.appVersion:'';const media=$('media-warning');media.hidden=s.ffmpeg==='OK';media.textContent=media.hidden?'':s.ffmpeg==='CHECKING'?'Checking FFmpeg…':'Camera settings can be saved, but streams cannot start: '+(s.ffmpegReason||'FFmpeg is unavailable.');$('alert').textContent=[s.vaultWarning,s.quotaMessage,s.lastLoss,s.lastUploadError,s.auth==='REAUTH_REQUIRED'?s.auth:''].filter(Boolean).join(' — ');tiles(s.cameras);$('auth').textContent=JSON.stringify(await req('/api/device-code/status'),null,2)}catch(e){msg(e.message)}setTimeout(update,5000)}req('/api/grid-layout').then(v=>{$('cols').value=v.columns;$('tile').value=v.tile;style()}).catch(()=>{});update();async function poll(){if(!document.hidden)for(let [id,t] of items){if(t.state!=="RECORDING"||t.el.hidden||t.img.hidden||Date.now()<(t.next||0))continue;try{let r=await fetch('/api/snapshot/'+id);if(r.status===401){location.href='/login';return}if(!r.ok)throw Error(r.status);let blob=await r.blob();if(items.get(id)!==t)continue;let old=t.url;t.img.src=t.url=URL.createObjectURL(blob);if(old)URL.revokeObjectURL(old);t.until=Date.now()+10000-Number(r.headers.get('X-Snapshot-Age'));t.el.classList.remove('stale');t.wait=0;t.next=Date.now()+2000}catch(e){t.el.classList.add('stale');t.wait=Math.min(8000,(t.wait||500)*2);t.next=Date.now()+t.wait+Math.random()*500}}setTimeout(poll,500)}setInterval(()=>{for(let t of items.values())if(Date.now()>(t.until||0)&&!t.img.hidden)t.el.classList.add('stale')},500);poll();
+</script>
